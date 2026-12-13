@@ -1,37 +1,59 @@
 # Prompt Design and Behavioral Screening for FunSearch in Online Bin Packing
 
-CS5491 Artificial Intelligence · Group G004 · Project milestone, November 2026
+**CS5491 Final Project · Group G004**
 
-Can a language model find a better rule for selecting a bin, and how many candidate rules do we need to evaluate? We compare a basic prompt with one that asks when a bin choice would change. We also test whether a short set of probes can identify candidates worth skipping.
+An item arrives before the next one is known. Which open bin should receive it? We use FunSearch to propose scoring rules and compare them with Best Fit (BF). We study whether a prompt about bin choices changes the rules' behavior, how often more search helps on validation, and what short behavioral screens miss.
 
-| Start here | Contents |
-| --- | --- |
-| [Milestone report draft (PDF, 3 pages)](report/milestone.pdf) | Method, per-seed results and the screening audits |
-| [Reproduction guide](code/README.md) | Environment, commands, expected output and data provenance |
-| [Experiment evidence](code/evidence) | Frozen protocols, measured candidate programs, prompt checksums and archived outcomes |
+[Final report (PDF, 4 pages + references)](report/final.pdf) · [Milestone report](report/milestone.pdf) · [Reproduction guide](code/README.md) · [Experimental protocol](code/docs/experimental_protocol.md) · [Implementation](code/docs/implementation.md)
 
-## What the experiments found
+## Main findings
 
-Each study had four groups and three random seeds per group. One step is one DeepSeek Flash request for a candidate rule.
+Each study crossed two prompts with screening on or off, using three seeds per arm. A and C used the basic prompt. B and D used the mechanism prompt. C and D screened proposals after checking for identical source text.
 
-| Budget per condition and seed | Completed requests | Validation finding | Elapsed wall time |
-| --- | ---: | --- | ---: |
-| 60 steps | 720 | All 12 selected programs tied Best Fit at 267.7 mean bins. | 8.3 min |
-| 200 steps | 2,400 | Two D runs reached 267.6. Each saved one bin on the same validation sequence. | 31.1 min |
+- **Validation and test.** All 12 independently selected 60-step rules tied BF at 267.7 mean validation bins. On the sealed benchmarks, B/101 used 8 fewer bins than BF on Synthetic Test and 17 fewer on OR3. B/202 tied BF on both. The variation across seeds matters with only three runs per arm.
+- **Search budget.** From step 60 to step 200 within the same long runs, the best search mean improved in 9 of 12 runs. The selected validation mean improved in 1 of 12. Two D winners saved one validation bin on the same sequence. One of those winners was already available at step 26.
+- **Behavior.** Both D winners agreed with BF on all 128 probes. At item 7 of `validation_009`, BF left 15 units, below the smallest later item. The two rules left 20. A probe match can conceal a meaningful decision change.
+- **Screening.** On 1,200 fixed C/D proposals, 128 probes reduced full evaluation attempts from 999 to 897. Of the 116 skipped proposals, 22 beat their representatives. Two of the six runs ended with a worse best search score than with screening off.
 
-The 60-step main comparison includes results on the synthetic test set and OR3. In the exploratory 200-step extension, we compared the candidates available at step 60 with those available at step 200. Best search scores improved in 9 of 12 runs and validation improved in 1 of 12.
+Only the 60-step study reports held-out results. The exploratory 200-step extension ends at validation. The [evidence](code/evidence) includes the frozen protocols, measured programs, prompt digests and proposal streams.
 
-## Reproduce the main comparison
+## Reproduce the results
 
-From a fresh clone with Python 3.13.5, run the following. These commands use the bundled evidence and the Python standard library.
+Use **CPython 3.13.5**. The protocol checks the exact version. In an activated virtual environment, run these commands from the repository root.
 
 ```sh
 cd code
-python -B results.py --budget 60
-python -B results.py --budget 200
-python -B results.py --final60
+python -m pip install -r requirements.txt
+python -B scripts/run_study.py check
+python -B reproduce.py
 ```
 
-These commands verify the saved results offline. Use [the live-run instructions](code/README.md#optional-new-paid-replicate) to check API settings or start a new run.
+After dependency setup, the commands work offline without an API key. Allow about four minutes on the reference machine. Expect 720 and 2,400 matching prompt hashes, 12 verified selections per budget, the 9/12 and 1/12 comparison, BF trace fractions, four CSV files, two PNG/PDF figure pairs and a passing test suite. The last line reports elapsed time. Without the optional benchmark inputs, the verifier checks archived final counts and skips the corresponding data-dependent tests.
 
-The experimental history remains accessible at the [previous main revision](https://github.com/yansmall2/funsearch-bin-packing/tree/9a3438be998321112ed981f4a4e125007bde0f98) and the [archived Muse experiment](https://github.com/yansmall2/funsearch-bin-packing/tree/2aba932339600c42ca76c9251deb2c3e6ffe2db6). Earlier model configurations and benchmarks are identified separately in the report.
+To rerun all three screening policies on the original streams, use the separate, longer command from `code/`. It requires a new output filename.
+
+```sh
+python -B replay_probe_counts.py --workers 6 --out outputs/probe-count-replay.json
+```
+
+| Policy | Full attempts | Skips | Skips beating the representative | Runs worse than Off |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 999 | 0 | 0 | 0/6 |
+| 32 probes | 899 | 113 | 17 | 1/6 |
+| 128 probes | 897 | 116 | 22 | 2/6 |
+
+The six-worker replay took about 17½ minutes of elapsed time on the reference machine. The archived measurements sum to about 81 CPU minutes across all streams. See the [command guide](code/README.md) for independent OR3 extraction, figure generation and optional paid replication.
+
+## Repository map
+
+| Path | Contents |
+| --- | --- |
+| [code/funpack](code/funpack) and [code](code) | Simulator, bounded scoring language, search loop, protocol and launchers |
+| [code/configs](code/configs) | Plans and public provider settings |
+| [code/data](code/data) and [code/evidence](code/evidence) | Checksummed development, search, validation and probe inputs, plus archived outcomes |
+| [code/scripts](code/scripts) and [code/tests](code/tests) | Data preparation, study checks and regression tests |
+| [code/docs](code/docs) | Module interfaces, data flow, selection rules and cost accounting |
+| `code/outputs/` | Locally generated tables, figures and replay files, ignored by Git |
+| [report](report) | Final report PDF (`report/final.pdf`) and earlier milestone report (`report/milestone.pdf`) |
+
+[Research references and data attribution](code/THIRD_PARTY_NOTICES.md)

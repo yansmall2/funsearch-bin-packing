@@ -18,7 +18,7 @@ from funpack.storage import digest, environment, read_json, write_json
 
 
 def ratio(numerator, denominator):
-    """Divide safely: an empty denominator yields None, never a fabricated 0.0."""
+    """Leave rates undefined when there are no relevant events."""
     return numerator / denominator if denominator else None
 
 

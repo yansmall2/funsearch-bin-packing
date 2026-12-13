@@ -46,15 +46,16 @@ def config():
                        "output_per_million": 2.0, "pricing_source": "test-price-source"}}
 
 
-def _reserve_in_process(path, cfg, result_queue):
-    """Child-process entry point: open the shared ledger and try one 0.4 reservation, reporting the outcome on the queue."""
+def _reserve_in_process(path, cfg, result_path):
+    """Report each independent reservation without a Windows named pipe."""
     try:
         ledger = BudgetLedger(path, cfg)
-        result_queue.put(("reserved", ledger.reserve(0.4)["request_index"]))
+        result = ("reserved", ledger.reserve(0.4)["request_index"])
     except LedgerBudgetExceeded:
-        result_queue.put(("blocked", None))
+        result = ("blocked", None)
     except Exception as exc:
-        result_queue.put(("unexpected", type(exc).__name__))
+        result = ("unexpected", type(exc).__name__)
+    result_path.write_text(json.dumps(result), encoding="utf-8")
 
 
 class LedgerTests(unittest.TestCase):
@@ -64,7 +65,6 @@ class LedgerTests(unittest.TestCase):
     unresolved reservation still counts, reopening never resets anything, and a
     changed configuration is refused instead of silently starting a new budget.
     """
-
     def setUp(self):
         """Give each test a private workspace, a ledger path and the shared test config."""
         self.temporary = WorkspaceTemporaryDirectory(prefix="ledger-test-")
@@ -145,16 +145,17 @@ class LedgerTests(unittest.TestCase):
         """Four racing processes on one ledger yield exactly two 0.4 reservations; the check and insert are one transaction."""
         BudgetLedger(self.path, self.cfg)
         context = multiprocessing.get_context("spawn")
-        queue = context.Queue()
-        processes = [context.Process(target=_reserve_in_process, args=(str(self.path), self.cfg, queue))
-                     for _ in range(4)]
+        # Separate result files keep all four workers competing on the same SQLite ledger.
+        paths = [self.path.with_name(f"worker-{i}.json") for i in range(4)]
+        processes = [context.Process(target=_reserve_in_process, args=(str(self.path), self.cfg, path))
+                     for path in paths]
         try:
             for process in processes:
                 process.start()
-            results = [queue.get(timeout=30) for _ in processes]
             for process in processes:
                 process.join(timeout=30)
                 self.assertEqual(process.exitcode, 0)
+            results = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
             self.assertEqual(sum(result[0] == "reserved" for result in results), 2)
             self.assertEqual(sum(result[0] == "blocked" for result in results), 2)
             summary = BudgetLedger(self.path, self.cfg).summary()
@@ -165,7 +166,6 @@ class LedgerTests(unittest.TestCase):
                 if process.is_alive():
                     process.terminate()
                     process.join()
-            queue.close()
 
     def test_database_stores_no_credentials_prompt_or_raw_config(self):
         """A full SQL dump of the ledger contains neither the key, its variable name, the model nor the pricing source."""
@@ -186,7 +186,6 @@ class ProviderLedgerTests(unittest.TestCase):
     request/cost cap, and that a transport crash or an unknown-cost failure
     leaves its reservation charged rather than freeing budget.
     """
-
     def setUp(self):
         """Point the config at a private ledger, supply a fake key env var and replace the URL opener with a mock."""
         self.temporary = WorkspaceTemporaryDirectory(prefix="provider-ledger-test-")

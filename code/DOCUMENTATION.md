@@ -34,18 +34,17 @@ The same constraint applies to `experiment.py`, `formal.py` and `milestone.py`.
 
 ## What is documented
 
-Everything outside `CORE_FILES` is fully documented: every module, class, function and
-nested function has a docstring, and non-obvious lines carry a comment.
+Outside `CORE_FILES`, each Python module, class, function and nested function has a docstring.
 
 | Area | Files | Coverage |
 | --- | --- | --- |
-| Offline verifier and analysis | `results.py`, `audit_and_cost.py` | complete |
+| Offline verifier and analysis | `results.py`, `audit_and_cost.py`, `explain_decisions.py`, `plot_results.py`, `reproduce.py` | complete |
 | Controlled replays | `replay_archive.py`, `replay_probe_counts.py` | complete |
 | Entry-point scripts | `scripts/run_study.py`, `scripts/prepare_data.py`, `scripts/fetch_or3_source.py` | complete |
 | Test suite | all 11 modules under `tests/` | complete |
 | Core library and runners | `funpack/*.py`, `experiment.py`, `formal.py`, `milestone.py` | partial, hash-pinned |
 
-Overall this is 255 of 361 class and function definitions, or 71%. The 106 undocumented
+Overall this is 291 of 397 class and function definitions, or 73.3%. The 106 undocumented
 definitions are all inside hash-pinned files.
 
 ## Verifying the constraint still holds

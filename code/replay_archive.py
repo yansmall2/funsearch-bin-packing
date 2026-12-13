@@ -1,4 +1,4 @@
-"""Paired, fixed-stream re-evaluation of the archived 1,200 Muse proposals. No API."""
+"""Replay the earlier model trial from its pinned checkout without network access."""
 from __future__ import annotations
 
 import argparse
@@ -176,6 +176,7 @@ def main():
     history = {r["run"]: r for r in archive["history"]}
     differences = []
     for row in rows:
+        # Only the original policy has a corresponding historical run to check.
         if row["policy"] == BF_PROTECTED:
             continue
         original = history[row["run"]]

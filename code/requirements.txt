@@ -1,1 +1,3 @@
-# CPython 3.13.5. All milestone code and tests use the Python standard library.
+# CPython 3.13.5. The frozen search and offline verifiers use the standard library.
+# Required for the figures, one-command reproduction and plotting tests.
+matplotlib==3.10.0

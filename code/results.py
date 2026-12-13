@@ -30,7 +30,7 @@ def instances(split):
 
 @lru_cache(maxsize=4096)
 def pack(code, split):
-    """Pack one candidate on a split and memoize counts, mean bins and trace hashes."""
+    """Reuse deterministic counts and trace hashes across overlapping shortlists."""
     return evaluate(Program(code), instances(split))
 
 
@@ -87,6 +87,7 @@ def verify_run(data, run, *, all_search=False):
             if audits[index]!=[before["trace_hashes"]!=after["trace_hashes"],deltas]:raise ValueError("audit mismatch")
             checked_audits.add(index)
         if index==60:
+            # Restrict both ranking and validation to records already available here.
             early=selected(records)
             cutoff=(min(r["mean_bins"] for r in records.values()),pack(early["code"],"validation")["mean_bins"],early["index"])
     if len(run["events"])!=data["budget"] or checked_audits!=set(audits):
@@ -153,14 +154,7 @@ def study(budget, all_search):
 
 
 def final60(data_dir):
-    """Report the sealed 60-step final counts, optionally repacking them.
-
-    Checks that the final record and the search summary share one seal and
-    protocol, recovers each run's winning source from its archived event and
-    checks the recorded code hash. When data_dir is given, each held-out file
-    must match the checksum recorded in the protocol before it is loaded with
-    allow_heldout, and the recorded counts must be reproduced by re-packing.
-    """
+    """Check the seal and paired differences, optionally repacking both final splits."""
     final=read_json(EVIDENCE/"final-60.json");summary=read_json(EVIDENCE/"search-60.json")
     protocol=read_json(EVIDENCE/"protocol-60.json");codes={"BF":BF_CODE,"FF":FF_CODE}
     if (final["seal_id"],final["protocol_id"])!=(summary["seal"],protocol["protocol_id"]):
@@ -169,14 +163,25 @@ def final60(data_dir):
         i=run["winner"]
         code=({-1:FF_CODE,-2:BF_CODE}[i] if i<0 else summary["programs"][run["events"][i-1][3][0]])
         codes[f"{run['arm']}_seed{run['seed']}"]=code
+    if (final["status"] != "complete" or set(final["splits"]) != {"test", "or3"}
+            or final["winners"] != {k: digest(v) for k, v in codes.items() if k not in ("FF", "BF")}):
+        raise ValueError("incomplete final results or mismatched winners")
     for split,methods in final["splits"].items():
+        if set(methods) != set(codes):
+            raise ValueError("missing or unexpected final method")
         cases=None
         if data_dir:
             name=f"heldout/{split}.json";path=data_dir/name
             if sha256(path.read_bytes()).hexdigest()!=protocol["heldout_files"][name]:raise ValueError("benchmark checksum mismatch")
             cases=load_instances(path,allow_heldout=True)
+        expected_len = {"test": 30, "or3": 20}[split]
         for name,r in sorted(methods.items()):
             if digest(codes[name])!=r["code_hash"]:raise ValueError("winner checksum differs")
+            if len(r["counts"]) != expected_len:
+                raise ValueError("unexpected instance count on " + split)
+            deltas = [x - y for x, y in zip(r["counts"], methods["BF"]["counts"], strict=True)]
+            if r["status"] != "valid" or deltas != r["delta_to_bf"]:
+                raise ValueError("invalid final measurement or delta")
             if cases is not None and evaluate(Program(codes[name]),cases)["counts"]!=r["counts"]:raise ValueError("final counts differ")
             print(split,name,"total",sum(r["counts"]),"delta from BF",sum(r["delta_to_bf"]))
 

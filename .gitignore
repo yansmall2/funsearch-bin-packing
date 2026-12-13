@@ -14,3 +14,5 @@ data_with_or3/
 code/references/funsearch/bin_packing.ipynb
 code/replay-local*.json
 code/data/heldout/or3.json
+code/outputs/
+code/probe-count-replay-local*.json

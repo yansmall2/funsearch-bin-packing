@@ -29,7 +29,7 @@ def main():
         print("Pinned notebook already present and verified. No download or evaluation.")
         return
     with urlopen(URL, timeout=30) as response:
-        # Read one byte past the cap so an oversized download is detected without buffering it all.
+        # Read one byte beyond the size limit to distinguish truncation from a complete file.
         raw = response.read(2_000_001)
     if len(raw) > 2_000_000 or hashlib.sha256(raw).hexdigest() != EXPECTED:
         raise ValueError("download checksum mismatch; upstream may have changed; nothing saved")

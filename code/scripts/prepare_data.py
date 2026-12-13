@@ -23,6 +23,7 @@ def main() -> None:
     parser.add_argument("--notebook", type=Path,
                         help="Pinned FunSearch notebook; adjacent source manifest.json required")
     args = parser.parse_args()
+    # The optional notebook supplies a literal dataset only. Generation preserves item order.
     manifest = generate_suite(args.out_dir, args.notebook)
     print(json.dumps({"manifest": str(args.out_dir / "manifest.json"),
                       "splits": {name: info["instances"] for name, info in manifest["splits"].items()},

@@ -399,6 +399,9 @@ These files are not in `CORE_FILES`, so they carry full docstrings and comments.
 
 | File | Purpose |
 | --- | --- |
+| `reproduce.py` | Runs the protocol checks, offline verification, figures and tests in sequence |
+| `explain_decisions.py` | Checks assignment traces and locates the first decision that differs from Best Fit |
+| `plot_results.py` | Builds the four CSV tables and both report figures from the archived results |
 | `results.py` | Offline verifier. Rebuilds every prompt from its recorded parents, checks it against the hash saved at generation, repacks candidates, re-derives all selections and reproduces the report's numbers. `--budget 60`, `--budget 200`, `--final60`, `--history`, `--all-search`, `--verify-final60-data` |
 | `audit_and_cost.py` | Summarises audited matches, per-phase timing and end-to-end cost from a finished study, without touching held-out data |
 | `replay_archive.py` | Paired, fixed-stream re-evaluation of the archived 1,200 proposals under different screening policies. No API |
@@ -406,9 +409,11 @@ These files are not in `CORE_FILES`, so they carry full docstrings and comments.
 | `scripts/run_study.py` | Checks or starts a new replicate of the frozen 60- or 200-step study |
 | `scripts/prepare_data.py` | Regenerates the data suite and prints a per-split summary |
 | `scripts/fetch_or3_source.py` | Downloads and checksums the pinned upstream notebook, never executing it |
-| `tests/` | 11 modules covering the language, packing and data, search, screening, ledger, protocol, prompts and providers, the milestone path, and provider-failure stop behaviour |
+| `tests/` | 11 test modules covering the language, packing and data, search, screening, ledger, protocol, prompts and providers, the milestone path, provider-failure stop behaviour and final report exports |
 
 ## 16. Reproduce the published numbers
+
+For the full workflow, follow the [environment and reproduction instructions](README.md#environment-and-one-command-verification). The following commands run individual numerical checks.
 
 ```sh
 cd code
@@ -418,5 +423,5 @@ python -B results.py --final60
 python -B results.py --history
 ```
 
-These verify the saved evidence offline and need no API key. The live-run route is in
+These verify the saved evidence offline and need no API key. The optional paid replication procedure is in
 [README.md](README.md#optional-new-paid-replicate).

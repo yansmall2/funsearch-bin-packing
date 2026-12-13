@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 import json
 from pathlib import Path
 import random
+import subprocess
 import sys
 import time
 
@@ -47,7 +48,6 @@ class PrefixScreen(BehavioralScreen):
         screen has no second stage, so the key is recorded directly. Returns
         True only when the key was not already disabled.
         """
-        # This screen has an empty second stage.
         key = (prefix, tail)
         added = key not in self.disabled_fingerprints
         self.disabled_fingerprints.add(key)
@@ -172,23 +172,12 @@ def compare_skips(skipped, oracle):
     return dict(counts)
 
 
-def run_pair(job):
-    """Replay one saved 200-step C/D stream with no screen, 32 probes and 128 probes.
-
-    The archived run is first checked to be the frozen 200-step one: its
-    config, data and probe hashes, 200 consecutive request indices,
-    deepseek-flash generator, prompt digests and extracted programs must all
-    agree. The 128-state replay must then reproduce the recorded per-event
-    statuses and every matched metric exactly, which is what makes the 32
-    and unscreened variants comparable.
-    """
-    arm, seed, study_dir = job
+def load_logs(study_dir, arm, seed, instances, probes):
+    """Check local event metadata before extracting the ordered source list."""
     name = f"{arm}_seed{seed}"
     folder = study_dir / name
     original = read_json(folder / "final_info.json")
     config = original["config"]
-    instances = load_instances(ROOT / "data/search.json")
-    probes = load_probes(ROOT / "data/probes.json")
     with (folder / "events.jsonl").open(encoding="utf-8-sig") as stream:
         events = [json.loads(line) for line in stream]
     if (config["calls"] != 200 or config["seed"] != seed or config["arm"] != arm
@@ -200,6 +189,51 @@ def run_pair(job):
            or digest(event["messages"]) != event["messages_hash"] for event in events):
         raise ValueError(f"{name} has inconsistent generator or prompt metadata")
     sources = [event["parsed"]["code"] for event in events]
+    return (sources, config, [event["status"] for event in events],
+            original["metrics"], original["best_search_mean_bins"])
+
+
+def load_streams(path, instances, probes):
+    """Expand the shared source table and check each stream against the published replay."""
+    archive = read_json(path)
+    reference = read_json(ROOT / "evidence/probe-count-replay.json")
+    hashes = {(r["arm"], r["seed"]): r["stream_sha256"] for r in reference["runs"]}
+    if (archive["kind"] != "probe_ablation_streams" or archive["schema_version"] != 1
+            or archive["model"] != "deepseek-flash" or archive["search_sha256"] != digest(instances)
+            or archive["probe_sha256"] != digest(probes)):
+        raise ValueError("stream metadata or data checksum mismatch")
+    programs = archive["programs"]
+    streams = {}
+    for row in archive["streams"]:
+        key = row["arm"], row["seed"]
+        config = row["config"]
+        indices = row["program_indices"]
+        if (key not in RUNS or key in streams or key != (config["arm"], config["seed"])
+                or config["calls"] != 200 or len(indices) != config["calls"]
+                or config["collision_policy"] != BF_PROTECTED or config["audit_rate"] != 0.1
+                or config["evaluation_timeout_seconds"] != 30
+                or len(row["recorded_128_statuses"]) != len(indices)
+                or any(type(i) is not int or not 0 <= i < len(programs) for i in indices)):
+            raise ValueError(f"invalid stream or configuration for {key}")
+        sources = [programs[i] for i in indices]
+        if digest(sources) != row["stream_sha256"] or row["stream_sha256"] != hashes[key]:
+            raise ValueError(f"stream checksum mismatch for {key}")
+        streams[key] = (sources, config, row["recorded_128_statuses"],
+                        row["recorded_128_metrics"], row["recorded_128_best_search_mean_bins"])
+    if set(streams) != set(RUNS):
+        raise ValueError("incomplete stream archive")
+    return streams
+
+
+def run_pair(job):
+    """Replay each policy from fresh state, checking the full 128-probe decision sequence."""
+    arm, seed, study_dir, stream = job
+    name = f"{arm}_seed{seed}"
+    instances = load_instances(ROOT / "data/search.json")
+    probes = load_probes(ROOT / "data/probes.json")
+    if study_dir is not None:
+        stream = load_logs(Path(study_dir), arm, seed, instances, probes)
+    sources, config, statuses, expected, best = stream
     if any(not source for source in sources):
         raise ValueError(f"{name} is missing an extracted program")
 
@@ -208,26 +242,51 @@ def run_pair(job):
     for count in (32, 128):
         metrics, _, skipped, decisions = replay(sources, instances, probes, config, count)
         if count == 128:
-            if (decisions != [event["status"] for event in events]
-                    or any(metrics[key] != original["metrics"][key] for key in MATCHED_METRICS)
-                    or metrics["best_search_mean_bins"] != original["best_search_mean_bins"]):
+            if (decisions != statuses or any(metrics[key] != expected[key] for key in MATCHED_METRICS)
+                    or metrics["best_search_mean_bins"] != best):
                 raise ValueError(f"{name} 128-state replay differs from the recorded decisions")
         metrics["skip_outcomes"] = compare_skips(skipped, oracle)
         modes[str(count)] = metrics
-    return {"arm": arm, "seed": seed, "requests": len(events), "stream_sha256": digest(sources),
+    return {"arm": arm, "seed": seed, "requests": len(sources), "stream_sha256": digest(sources),
             "modes": modes}
 
 
-def main():
-    """Run every C/D pair and write the comparison of compute and skip outcomes.
+def summarize(runs):
+    """Count proposal events separately from runs whose best score deteriorated."""
+    rows = []
+    for mode in ("off", "32", "128"):
+        metrics = [r["modes"][mode] for r in runs]
+        rows.append({
+            "screen": mode,
+            "requests": sum(r["requests"] for r in runs),
+            "full_attempts": sum(m["candidate_full_evaluations"] for m in metrics),
+            "skips": sum(m["behavior_skips"] for m in metrics),
+            "better_skips": sum(m.get("skip_outcomes", {}).get("better", 0) for m in metrics),
+            "worse_runs": sum(r["modes"][mode]["best_search_mean_bins"] >
+                              r["modes"]["off"]["best_search_mean_bins"] for r in runs),
+            "runs": len(runs),
+        })
+    return rows
 
-    The probe reconstruction must digest-match the frozen probes before any
-    replay starts, and an existing output file is refused. Each verified pair
-    prints its full-evaluation counts for the three modes.
-    """
+
+def replay_worker(job):
+    """Run one stream in its own interpreter without requiring named pipes on Windows."""
+    process = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import json, sys, replay_probe_counts as replay; "
+         "print(json.dumps(replay.run_pair(json.load(sys.stdin))))"],
+        cwd=ROOT, input=json.dumps(job), text=True, stdout=subprocess.PIPE, check=True)
+    return json.loads(process.stdout)
+
+
+def main():
+    """Check the probe construction and write a new replay file after all runs pass."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--study-dir", type=Path, required=True, help="local directory with run_200 logs")
-    parser.add_argument("--out", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--study-dir", type=Path, help="local directory with run_200 logs")
+    source.add_argument("--streams", type=Path, default=ROOT / "evidence/probe-streams.json",
+                        help="public proposal archive (default: evidence/probe-streams.json)")
+    parser.add_argument("--out", type=Path, default=ROOT / "outputs/probe-count-replay.json")
     parser.add_argument("--workers", type=int, choices=range(1, 7), default=4)
     args = parser.parse_args()
     if args.out.exists():
@@ -239,10 +298,14 @@ def main():
     probe_setup = round(time.process_time() - start, 3)
     if probe_hash != digest(load_probes(ROOT / "data/probes.json")):
         raise ValueError("probe reconstruction mismatch")
-    jobs = [(arm, seed, args.study_dir) for arm, seed in RUNS]
-    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+    streams = {} if args.study_dir else load_streams(
+        args.streams, load_instances(ROOT / "data/search.json"), load_probes(ROOT / "data/probes.json"))
+    directory = str(args.study_dir.resolve()) if args.study_dir else None
+    jobs = [(arm, seed, directory, streams.get((arm, seed))) for arm, seed in RUNS]
+    # Threads only coordinate child processes. Each policy measures its own process CPU time.
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
         runs = []
-        for row in pool.map(run_pair, jobs):
+        for row in pool.map(run_pair if args.workers == 1 else replay_worker, jobs):
             runs.append(row)
             counts = [row["modes"][mode]["candidate_full_evaluations"] for mode in ("off", "32", "128")]
             print(f"{row['arm']}/{row['seed']} verified. Full evaluations (off / 32 / 128): {counts}",
@@ -262,6 +325,10 @@ def main():
         "python": sys.version.split()[0],
         "runs": runs,
     }
+    result["summary"] = summarize(runs)
+    for row in result["summary"]:
+        print("{screen}: full {full_attempts}, skips {skips}, better skips {better_skips}, "
+              "worse best {worse_runs}/{runs}".format(**row))
     write_json(args.out, result)
 
 
