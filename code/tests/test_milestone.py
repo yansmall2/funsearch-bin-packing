@@ -15,7 +15,23 @@ from test_search import INSTANCES, PROBES, _config, _events, workspace_temp
 
 
 class MilestoneTests(unittest.TestCase):
+    """Regressions for the BF safeguard, the transmitted payload and paid launches.
+
+    A passing run shows that a distinct program matching Best Fit's probe
+    fingerprint is still fully measured, that the body actually sent to the
+    API disables thinking, and that a paid replicate can only start with the
+    project key, a fresh directory and explicit authorization.
+    """
+
     def test_distinct_bf_match_is_measured_and_exact_repeat_still_hits_cache(self):
+        """A BF-fingerprint match is measured in full; exact repeats hit the text cache.
+
+        The first candidate scores like BF on all 128 probe states, so the
+        safeguard evaluates it (3 bins) instead of skipping it. The identical
+        text and the BF source itself return as text cache hits, the constant
+        rule matching First Fit is a behaviour skip, and no audit or disabled
+        fingerprint results.
+        """
         change = "def priority(item, bins):\n    return [r if item == 3 else -r for r in bins]"
         cfg = {**_config("C", 4, 0.0), "collision_policy": BF_PROTECTED}
         with workspace_temp() as directory:
@@ -31,6 +47,12 @@ class MilestoneTests(unittest.TestCase):
         self.assertEqual(info["metrics"]["disabled_fingerprints"], 0)
 
     def test_payload_actually_transmitted_has_explicitly_disabled_thinking(self):
+        """The exact JSON body handed to urllib disables thinking and nothing else.
+
+        Both frozen budgets must send deepseek-flash with thinking explicitly
+        disabled, must not send a reasoning_effort field, and must plan
+        budget * 12 requests (four arms by three seeds).
+        """
         for budget in (60, 200):
             with self.subTest(budget=budget):
                 _, protocol, config = run_study.checked_preset(budget)
@@ -44,6 +66,7 @@ class MilestoneTests(unittest.TestCase):
                 self.assertEqual(protocol["total_planned_requests"], budget * 12)
 
     def test_all_deepseek_configuration_files_use_the_project_key_name(self):
+        """Exactly three DeepSeek configs exist and all name the project key variable."""
         configs = sorted((run_study.CODE / "configs").glob("deepseek*.json"))
         self.assertEqual({p.name for p in configs}, {"deepseek.json", "deepseek-60.json", "deepseek-200.json"})
         for path in configs:
@@ -51,6 +74,14 @@ class MilestoneTests(unittest.TestCase):
                              "DEEPSEEK_API_KEY")
 
     def test_both_presets_use_the_same_project_key_and_separate_ledgers(self):
+        """Both budgets launch with the project key, in their own new directory.
+
+        The child process receives DEEPSEEK_API_KEY under the variable name
+        the frozen config records, runs in the replicate directory and writes
+        to its study subdirectory. The saved config equals the frozen one and
+        holds no secret, a second launch into the same directory is refused,
+        and the parent environment keeps its unrelated variables untouched.
+        """
         with workspace_temp() as directory, patch.dict(os.environ, {
             "DEEPSEEK_API_KEY": "test-project-value",
             "ANTHROPIC_AUTH_TOKEN": "unrelated-value",
@@ -76,6 +107,7 @@ class MilestoneTests(unittest.TestCase):
             self.assertEqual(os.environ["ANTHROPIC_AUTH_TOKEN"], "unrelated-value")
 
     def test_preflight_and_missing_paid_flag_do_not_launch_formal_runner(self):
+        """Offline checking is free, and run without --allow-paid launches nothing."""
         with patch.object(run_study.subprocess, "run") as launch, workspace_temp() as directory:
             dest = Path(directory) / "run_60"
             self.assertEqual(run_study.main(["check"]), 0)
@@ -85,6 +117,12 @@ class MilestoneTests(unittest.TestCase):
             launch.assert_not_called()
 
     def test_stale_historical_keys_cannot_start_a_run(self):
+        """Without the project key, the child gets no key variable at all.
+
+        Only DEEPSEEK_API_KEY is translated for the child, so stale
+        FUNPACK_API_KEY or ANTHROPIC_AUTH_TOKEN values must not appear under
+        the recorded variable name, and the child's exit status is returned.
+        """
         with workspace_temp() as directory, patch.dict(os.environ, {
             "FUNPACK_API_KEY": "unrelated-value",
             "ANTHROPIC_AUTH_TOKEN": "unrelated-value",
@@ -99,6 +137,11 @@ class MilestoneTests(unittest.TestCase):
                     self.assertNotIn(config["api_key_env"], launch.call_args.kwargs["env"])
 
     def test_early_provider_stop_does_not_report_a_complete_study(self):
+        """A study manifest with a stop reason makes the launcher exit non-zero.
+
+        The runner itself exits 0 here, so only the manifest check prevents a
+        provider-interrupted study from being reported as complete.
+        """
         with workspace_temp() as directory:
             output = Path(directory) / "run_60"
             manifest = output / "study" / "study.json"

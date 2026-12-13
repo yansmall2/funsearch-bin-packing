@@ -2,6 +2,8 @@
 
 Run these commands from `code/`. The reference environment was Windows 11 and CPython 3.13.5. The project uses the Python standard library. The submitted comparison can be verified offline with the bundled search, validation and probe data.
 
+For a module-by-module explanation of the search code — what each file in `funpack/` does, which functions carry the logic, and how one model request travels through the system — see [ARCHITECTURE.md](ARCHITECTURE.md). The core modules are hash-pinned by the frozen protocols and cannot carry added docstrings; [DOCUMENTATION.md](DOCUMENTATION.md) explains that constraint.
+
 ## Reproduce the report
 
 | Command | Expected result | Typical time |

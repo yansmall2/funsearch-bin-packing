@@ -20,22 +20,46 @@ EVIDENCE = ROOT / "evidence"
 
 @lru_cache(maxsize=None)
 def instances(split):
+    """Load one data split by name, memoized for the whole verification run.
+
+    Held-out splits are not reachable through this helper: it never passes the
+    explicit opt-in that load_instances requires for sealed data.
+    """
     return load_instances(ROOT / "data" / (split + ".json"))
 
 
 @lru_cache(maxsize=4096)
 def pack(code, split):
+    """Pack one candidate on a split and memoize counts, mean bins and trace hashes."""
     return evaluate(Program(code), instances(split))
 
 
 def selected(records):
+    """Re-derive the reported winner: shortlist on search, then choose on validation.
+
+    The shortlist is the five best search records by mean bins, then code
+    length, then code hash; the winner is the shortlist member with the lowest
+    validation mean bins, with search bins, length and hash as further
+    tie-breakers so the choice is total and reproducible.
+    """
     shortlist=sorted(records.values(), key=lambda r:(r["mean_bins"],len(r["code"]),r["hash"]))[:5]
     return min(shortlist, key=lambda r:(pack(r["code"],"validation")["mean_bins"],r["mean_bins"],len(r["code"]),r["hash"]))
 
 
 def verify_run(data, run, *, all_search=False):
+    """Recompute one archived run from its recorded parents and check every claim.
+
+    Each prompt is rebuilt from the parents the event recorded and its digest
+    must equal the hash saved at generation; every recorded audit is re-derived
+    from a fresh packing comparison; the step-60 prefix cutoff, the final
+    shortlist, the validation selection and the audit metrics are all
+    recomputed. Returns the per-run row used by study() and raises ValueError
+    on the first mismatch. all_search additionally repacks every measured
+    candidate on the search split instead of trusting its recorded vector.
+    """
     counts=data["search_count_vectors"]
     def record(index,code,vector):
+        """Rebuild one program record: its counts, code digest and mean bins."""
         values=counts[vector]
         # The original evaluator serialized integer-valued means as floats in prompts.
         return {"index":index,"code":code,"hash":digest(code),"counts":values,"mean_bins":sum(values)/len(values)}
@@ -84,6 +108,14 @@ def verify_run(data, run, *, all_search=False):
 
 
 def study(budget, all_search):
+    """Verify one frozen study end to end and print its per-run and per-arm table.
+
+    Refuses to run unless the evidence file holds all 12 arm/seed runs, names
+    the published protocol and was generated with thinking disabled. For the
+    200-step study it also compares each run's own step-60 prefix with its
+    final result, and lists the validation instances where the winner differs
+    from Best Fit together with whether it still matches BF's fingerprint.
+    """
     data=read_json(EVIDENCE/f"search-{budget}.json")
     protocol=read_json(EVIDENCE/f"protocol-{budget}.json")
     if len(data["runs"])!=12 or data["protocol"]!=protocol["protocol_id"] or data["thinking"]!="disabled":
@@ -121,6 +153,14 @@ def study(budget, all_search):
 
 
 def final60(data_dir):
+    """Report the sealed 60-step final counts, optionally repacking them.
+
+    Checks that the final record and the search summary share one seal and
+    protocol, recovers each run's winning source from its archived event and
+    checks the recorded code hash. When data_dir is given, each held-out file
+    must match the checksum recorded in the protocol before it is loaded with
+    allow_heldout, and the recorded counts must be reproduced by re-packing.
+    """
     final=read_json(EVIDENCE/"final-60.json");summary=read_json(EVIDENCE/"search-60.json")
     protocol=read_json(EVIDENCE/"protocol-60.json");codes={"BF":BF_CODE,"FF":FF_CODE}
     if (final["seal_id"],final["protocol_id"])!=(summary["seal"],protocol["protocol_id"]):
@@ -142,6 +182,13 @@ def final60(data_dir):
 
 
 def history():
+    """Reproduce the historical pilot witnesses and the archived replay summary.
+
+    For each pilot witness it prints whether the program matches Best Fit's
+    probe fingerprint and its total search bins against BF, then reports the
+    archived replay's fully scored attempts per screening policy for the
+    screened arms and any mismatches that replay found.
+    """
     summary=read_json(EVIDENCE/"historical-summary.json");probes=load_probes(ROOT/"data/probes.json")
     bf=fingerprint(Program(BF_CODE),probes);total=sum(pack(BF_CODE,"search")["counts"])
     for x in summary["pilot_witnesses"]:
@@ -155,6 +202,10 @@ def history():
 
 
 def main():
+    """Dispatch the offline verifier: sealed final counts, history, or both studies.
+
+    With no flags both formal studies (60 and 200 steps) are verified.
+    """
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--budget",type=int,choices=[60,200],help="default verifies both formal studies")
     p.add_argument("--all-search",action="store_true",help="also repack every measured candidate")

@@ -1,3 +1,10 @@
+"""Contract tests for the online packing simulator and the frozen data suite.
+
+A passing run shows the simulator honours its scorer contract (feasible bins
+only, highest score, earliest tie, new bin only when nothing fits, capacity
+conserved) and that the generated splits and probes are deterministic,
+checksummed, disjoint and sealed against held-out use.
+"""
 import hashlib
 import json
 from pathlib import Path
@@ -30,7 +37,15 @@ def local_temp_directory():
 
 
 class PackingTests(unittest.TestCase):
+    """The simulator's placement semantics, input validation and isolation from candidate code.
+
+    A passing run shows scores are maximized with earliest-tie selection over
+    already-open feasible bins only, that the policy is causal, and that a
+    hostile scorer or callback cannot corrupt simulator state.
+    """
+
     def test_hand_example_first_fit_and_best_fit(self):
+        """On [6,7,3,4] with capacity 10, FF needs 3 bins and BF needs 2, with exactly these placements."""
         ff = pack([6, 7, 3, 4], 10, first_fit_scores, trace=True)
         bf = pack([6, 7, 3, 4], 10, best_fit_scores, trace=True)
         self.assertEqual(ff, {"bins_used": 3, "remaining": [1, 3, 6],
@@ -39,6 +54,7 @@ class PackingTests(unittest.TestCase):
                               "assignments": [0, 1, 1, 0]})
 
     def test_ties_and_existing_feasible_bins(self):
+        """Tied scores pick the earliest feasible bin, and the scorer sees only feasible residuals, never infeasible ones."""
         seen = []
         result = pack([6, 6, 4], 10, lambda item, bins: seen.append(bins) or [1, 1], trace=True)
         self.assertEqual(result["assignments"], [0, 1, 0])
@@ -46,6 +62,7 @@ class PackingTests(unittest.TestCase):
         self.assertEqual(choose_index([-2, -1, -1], 3), 1)
 
     def test_capacity_conservation_and_prefix_online_behavior(self):
+        """Capacity is conserved, no bin overflows, and a prefix packs identically alone - the policy never sees future items."""
         rng = random.Random(879)
         items = [rng.randint(1, 100) for _ in range(300)]
         for scorer in (first_fit_scores, best_fit_scores):
@@ -59,6 +76,7 @@ class PackingTests(unittest.TestCase):
             self.assertEqual(prefix["assignments"], result["assignments"][:50])
 
     def test_invalid_scorer_outputs(self):
+        """Wrong shape, wrong length, bool, NaN, infinity, complex and unconvertibly large scores are all rejected."""
         bad = [None, 3, "ab", {0: 0, 1: 0}, [0], [0, 0, 0],
                [[0], [1]], [True, 1], [float("nan"), 0], [0, float("inf")],
                [complex(1, 0), 0], [10 ** 1000, 0]]
@@ -68,6 +86,7 @@ class PackingTests(unittest.TestCase):
                     choose_index(output, 2)
 
     def test_input_validation_happens_before_scoring(self):
+        """Bad items or capacity raise before the scorer runs at all, while an empty instance is legal and scores nothing."""
         calls = []
         scorer = lambda item, bins: calls.append(item) or [0] * len(bins)
         for items, capacity in (([6, 3, 11], 10), ([True], 10), ([1.5], 10),
@@ -78,18 +97,22 @@ class PackingTests(unittest.TestCase):
         self.assertEqual(pack([], 10, scorer), {"bins_used": 0, "remaining": []})
 
     def test_scorer_and_callback_cannot_mutate_simulator_state(self):
+        """A scorer or callback that overwrites the list it receives cannot change the packing, because pack passes copies."""
         def destructive_scorer(item, bins):
+            """Overwrite the feasible-residual list handed in, then still return one score per original bin."""
             original_count = len(bins)
             bins[:] = [999]
             return [0] * original_count
 
         def destructive_callback(state):
+            """Overwrite the bins list inside the state dict the callback is given."""
             state["bins"][:] = [-100]
         actual = pack([6, 7, 3, 4], 10, destructive_scorer, True, destructive_callback)
         expected = pack([6, 7, 3, 4], 10, first_fit_scores, True)
         self.assertEqual(actual, expected)
 
     def test_evaluation_preserves_counts_and_auditable_trace(self):
+        """evaluate keeps per-instance bin counts, the mean, and a placement hash that exposes equal-count/different-trace cases."""
         instances = [{"id": "example", "capacity": 10, "items": [6, 7, 3, 4]}]
         result = evaluate(best_fit_scores, instances)
         expected = hashlib.sha256(b"[0,1,1,0]").hexdigest()
@@ -99,7 +122,15 @@ class PackingTests(unittest.TestCase):
 
 
 class DataTests(unittest.TestCase):
+    """Deterministic generation, checksums, disjointness and sealing of the experiment data.
+
+    A passing run shows the suite is byte-reproducible, that splits share no
+    instance contents, that every probe is a real development-trajectory state,
+    and that held-out or tampered data is refused rather than silently used.
+    """
+
     def test_frozen_splits_and_probes_reproduce(self):
+        """Two independent generations are byte-identical and match the manifest; splits are disjoint and probes are 128 unique states."""
         with local_temp_directory() as one, local_temp_directory() as two:
             manifest = generate_suite(one)
             second = generate_suite(two)
@@ -132,6 +163,7 @@ class DataTests(unittest.TestCase):
                                  metadata["sha256"])
 
     def test_each_probe_is_from_recorded_legal_trajectory(self):
+        """Each probe's item and bins equal the state replayed from its declared development instance, policy and step."""
         with local_temp_directory() as directory:
             generate_suite(directory)
             development = load_instances(Path(directory) / "development.json")
@@ -142,6 +174,7 @@ class DataTests(unittest.TestCase):
                                     ("worst_fit", worst_fit_scores)):
                 for instance in development:
                     def save(state):
+                        """Record this trajectory state under its instance id, policy and step index."""
                         recorded[(instance["id"], policy, state["step"])] = (state["item"], state["bins"])
                     pack(instance["items"], 100, scorer, state_callback=save)
             for probe in probes:
@@ -150,6 +183,7 @@ class DataTests(unittest.TestCase):
                                  (probe["item"], probe["bins"]))
 
     def test_sealed_and_corrupt_data_rejected_without_overwrite(self):
+        """Held-out data is refused without opt-in, tampering is detected, and regeneration never overwrites changed files."""
         with local_temp_directory() as directory:
             generate_suite(directory)
             with self.assertRaises(PermissionError):
@@ -166,6 +200,7 @@ class DataTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), raw)
 
     def test_instance_hash_catches_collection_hash_only_rewrite(self):
+        """Recomputing the collection checksum after editing an item still fails, because each instance carries its own content hash."""
         with local_temp_directory() as directory:
             generate_suite(directory)
             path = Path(directory) / "search.json"
@@ -177,6 +212,7 @@ class DataTests(unittest.TestCase):
                 load_instances(path)
 
     def test_or3_extraction_and_notebook_integrity(self):
+        """OR3 is prepared only from the pinned notebook hash, stays sealed by default, and holds the 20 u500 instances at capacity 150."""
         notebook = Path(__file__).resolve().parents[1] / "references/funsearch/bin_packing.ipynb"
         if not notebook.exists():
             self.skipTest("optional local source notebook unavailable")

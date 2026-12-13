@@ -26,6 +26,12 @@ from funpack.storage import digest, read_json, write_json
 
 @contextmanager
 def workspace_temp():
+    """Yield a private scratch directory under the repository's .test-tmp.
+
+    Each call gets a UUID-named subdirectory removed on exit. Cleanup refuses
+    to run if the directory resolved outside the root or is a symlink, so a
+    misbehaving test can never make rmtree delete unrelated files.
+    """
     root = (Path(__file__).resolve().parents[1] / ".test-tmp").resolve()
     root.mkdir(exist_ok=True)
     directory = root / ("protocol-" + uuid.uuid4().hex)
@@ -39,6 +45,7 @@ def workspace_temp():
 
 
 def file_sha(path):
+    """Return the hex SHA-256 of a file's raw bytes, as the manifest records it."""
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
@@ -71,6 +78,13 @@ def make_data(root):
 
 
 def make_fixture(root):
+    """Assemble one complete, self-contained protocol fixture under root.
+
+    Builds the miniature data directory, placeholder copies of every pinned
+    core source file, a resolvable plan (calls_per_run=1) and an enabled API
+    config pointing at an unroutable host with a key variable that is never
+    set. Returns a namespace of the paths and objects the tests need.
+    """
     data = root / "data"
     make_data(data)
     source = root / "source"
@@ -96,11 +110,13 @@ def make_fixture(root):
 
 
 def freeze(f):
+    """Freeze the fixture's plan, API config and data into its frozen protocol record."""
     return protocol.freeze_protocol(f.plan_path, f.api_path, f.data, f.frozen_path,
                                     source_root=f.source)
 
 
 def runtime(f):
+    """Build the runtime argument namespace that exactly matches the fixture's plan."""
     p = f.plan
     return SimpleNamespace(provider="api", stage="all", arms=p["arms"], seeds=p["seeds"],
                            calls=p["calls_per_run"], islands=p["islands"],
@@ -115,10 +131,12 @@ class ApiProvider:
     """Test double: deliberately never opens a socket, charges money, or uses a key."""
 
     def __init__(self, model, code=None):
+        """Store the model alias and the candidate source this double always returns."""
         self.model = model
         self.code = code or "def priority(item, bins):\n    return [-r for r in bins]"
 
     def generate(self, messages):
+        """Return one fenced candidate with the flags a real paid response would carry."""
         return {"text": "```python\n" + self.code + "\n```", "usage": {},
                 "raw_response": {"test_double": True}, "model": self.model,
                 "requested_model": self.model, "offline_fixture": False,
@@ -172,7 +190,16 @@ def make_study(f, frozen):
 
 
 class FreezeTests(unittest.TestCase):
+    """Freezing a prospective protocol and reloading it.
+
+    A passing run shows the frozen record pins plan factors, call budget, API
+    settings, data and core source hashes, that any drift after freezing is
+    detected, and that neither freezing nor verification ever reads held-out
+    bytes or writes credentials.
+    """
+
     def test_unresolved_call_budget_cannot_be_frozen(self):
+        """A draft plan with calls_per_run still None must be refused, leaving no protocol file behind."""
         with workspace_temp() as root:
             f = make_fixture(root)
             write_json(f.plan_path, protocol.draft_plan())
@@ -181,6 +208,7 @@ class FreezeTests(unittest.TestCase):
             self.assertFalse(f.frozen_path.exists())
 
     def test_runtime_cannot_change_factors_or_call_budget(self):
+        """Every single-field override of the frozen factors or call budget must be rejected by validate_runtime."""
         with workspace_temp() as root:
             f = make_fixture(root)
             frozen = freeze(f)
@@ -199,6 +227,7 @@ class FreezeTests(unittest.TestCase):
                         protocol.validate_runtime(frozen, altered, f.api)
 
     def test_runtime_cannot_change_model_or_sampling(self):
+        """Swapping the model, temperature, token limit or request cap must differ from the frozen API config."""
         with workspace_temp() as root:
             f = make_fixture(root)
             frozen = freeze(f)
@@ -211,6 +240,7 @@ class FreezeTests(unittest.TestCase):
                         protocol.validate_runtime(frozen, runtime(f), api)
 
     def test_freeze_and_verification_never_open_heldout_files(self):
+        """Freezing and reloading must succeed with both held-out files deleted and no API key in the environment."""
         with workspace_temp() as root:
             f = make_fixture(root)
             # Remove them after recording their manifest hashes. A preparation
@@ -223,6 +253,7 @@ class FreezeTests(unittest.TestCase):
             self.assertFalse((root / "unused-test-ledger.sqlite3").exists())
 
     def test_freeze_refuses_to_replace_existing_protocol(self):
+        """A second freeze must raise FileExistsError and leave the first protocol's bytes untouched."""
         with workspace_temp() as root:
             f = make_fixture(root)
             freeze(f)
@@ -232,6 +263,7 @@ class FreezeTests(unittest.TestCase):
             self.assertEqual(f.frozen_path.read_bytes(), before)
 
     def test_changed_core_source_is_detected(self):
+        """Editing a pinned core module after freezing must invalidate the protocol on reload."""
         with workspace_temp() as root:
             f = make_fixture(root)
             freeze(f)
@@ -241,6 +273,7 @@ class FreezeTests(unittest.TestCase):
                 protocol.load_protocol(f.frozen_path, f.data, source_root=f.source)
 
     def test_unrelated_user_file_does_not_invalidate_protocol(self):
+        """A new file outside the pinned core set must not break verification of an existing protocol."""
         with workspace_temp() as root:
             f = make_fixture(root)
             expected = freeze(f)
@@ -248,6 +281,7 @@ class FreezeTests(unittest.TestCase):
             self.assertEqual(protocol.load_protocol(f.frozen_path, f.data, f.source), expected)
 
     def test_nonheldout_mutation_is_detected(self):
+        """Appending a byte to search.json must be caught by the manifest checksum comparison."""
         with workspace_temp() as root:
             f = make_fixture(root)
             freeze(f)
@@ -258,6 +292,7 @@ class FreezeTests(unittest.TestCase):
                 protocol.load_protocol(f.frozen_path, f.data, f.source)
 
     def test_frozen_payload_mutation_is_detected(self):
+        """Adding any key to the frozen payload must invalidate its protocol_id digest."""
         with workspace_temp() as root:
             f = make_fixture(root)
             freeze(f)
@@ -269,6 +304,7 @@ class FreezeTests(unittest.TestCase):
                 protocol.load_protocol(f.frozen_path, f.data, f.source)
 
     def test_plaintext_credentials_are_rejected_before_writing(self):
+        """An API config carrying a literal api_key must be refused before any protocol file is written."""
         with workspace_temp() as root:
             f = make_fixture(root)
             f.api["api_key"] = "test-only-credential-placeholder"
@@ -279,7 +315,16 @@ class FreezeTests(unittest.TestCase):
 
 
 class CandidateGateTests(unittest.TestCase):
+    """Sealing candidates and running the single final evaluation.
+
+    A passing run shows only a complete, formally labelled four-arm study can
+    be sealed, that sealed evidence is re-verified before held-out bytes are
+    opened, and that the one-use final evaluation claim survives failure so a
+    damaged benchmark can never be retried.
+    """
+
     def test_pilot_offline_and_missing_repetition_cannot_be_sealed(self):
+        """A study relabelled pilot/offline, or missing one arm-seed run, must be refused with no seal written."""
         with workspace_temp() as root:
             f = make_fixture(root)
             frozen = freeze(f)
@@ -302,6 +347,7 @@ class CandidateGateTests(unittest.TestCase):
                     self.assertFalse(output.exists())
 
     def test_incomplete_request_count_and_offline_response_are_rejected(self):
+        """A run whose request count disagrees with the plan, or whose saved response claims to be an offline fixture, must block sealing."""
         with workspace_temp() as root:
             f = make_fixture(root)
             frozen = freeze(f)
@@ -322,6 +368,7 @@ class CandidateGateTests(unittest.TestCase):
                 protocol.seal_candidates(f.frozen_path, study_dir, f.data, root / "seal2.json", f.source)
 
     def test_selected_program_must_match_recorded_validation_winner(self):
+        """Swapping the selected program in selection.json, even with a consistent code hash, must fail the selection-rule check."""
         with workspace_temp() as root:
             f = make_fixture(root)
             frozen = freeze(f)
@@ -335,6 +382,7 @@ class CandidateGateTests(unittest.TestCase):
                 protocol.seal_candidates(f.frozen_path, study_dir, f.data, root / "seal.json", f.source)
 
     def test_final_requires_explicit_flag_before_loading_data(self):
+        """evaluate_final must raise PermissionError on allow_heldout=False before any data file is opened."""
         with workspace_temp() as root:
             with patch.object(protocol, "load_instances", side_effect=AssertionError("unexpected load")):
                 with self.assertRaises(PermissionError):
@@ -342,6 +390,7 @@ class CandidateGateTests(unittest.TestCase):
                                             root / "no-data", root / "output", allow_heldout=False)
 
     def test_changing_sealed_evidence_blocks_final_before_heldout_read(self):
+        """Appending to a sealed run's events.jsonl must abort final evaluation before any held-out file is loaded."""
         with workspace_temp() as root:
             f = make_fixture(root)
             frozen = freeze(f)
@@ -355,6 +404,7 @@ class CandidateGateTests(unittest.TestCase):
             visited = []
 
             def record_load(path, **kwargs):
+                """Wrap load_instances to record every path and fail if a held-out file is opened early."""
                 visited.append(Path(path).as_posix())
                 if "heldout" in Path(path).parts:
                     raise AssertionError("held-out content loaded before integrity failure")
@@ -367,6 +417,7 @@ class CandidateGateTests(unittest.TestCase):
             self.assertFalse(any("heldout/" in path for path in visited))
 
     def test_final_reports_every_frozen_winner_and_refuses_second_output(self):
+        """Final results must list FF, BF and every sealed winner on both splits, and a second run to a new directory must be refused."""
         with workspace_temp() as root:
             f = make_fixture(root)
             frozen = freeze(f)
@@ -401,6 +452,7 @@ class CandidateGateTests(unittest.TestCase):
             self.assertEqual((root / "final" / "final_results.json").read_bytes(), snapshot)
 
     def test_corrupt_heldout_leaves_claim_and_interrupted_record(self):
+        """A held-out checksum mismatch must leave the claim, mark the result interrupted, and block any retry."""
         with workspace_temp() as root:
             f = make_fixture(root)
             frozen = freeze(f)
@@ -421,6 +473,7 @@ class CandidateGateTests(unittest.TestCase):
                                         root / "retry", allow_heldout=True, source_root=f.source)
 
     def test_missing_benchmark_does_not_consume_final_evaluation_claim(self):
+        """A missing held-out file must fail before the claim is reserved, so the one final evaluation stays available."""
         with workspace_temp() as root:
             f = make_fixture(root)
             frozen = freeze(f)
@@ -435,6 +488,7 @@ class CandidateGateTests(unittest.TestCase):
             self.assertFalse((root / "final").exists())
 
     def test_failed_instances_are_retained_and_mean_is_not_biased(self):
+        """A candidate that divides by zero on one instance must keep that instance as an error and report no mean at all."""
         code = "def priority(item, bins):\n    return [1 / (item - 3) for r in bins]"
         instances = [{"id": "fails", "capacity": 10, "items": [6, 7, 3, 4]},
                      {"id": "works", "capacity": 10, "items": [6, 6, 4, 4]}]

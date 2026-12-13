@@ -1,3 +1,10 @@
+"""Guarded paid-provider behaviour and the two prompt variants; no socket is opened.
+
+Every HTTP attempt is intercepted by a patched urllib opener, so these tests
+protect the budget/reservation accounting, the secret redaction and the
+no-redirect policy, plus the rule that only search-set parent scores may enter
+a prompt.
+"""
 import io
 import json
 import os
@@ -14,6 +21,7 @@ MESSAGES = [{"role": "user", "content": "Generate a bin-packing function."}]
 
 
 def config():
+    """Return a fully valid API configuration whose key is only named, never embedded."""
     return {"enabled": True, "base_url": "https://example.invalid/v1", "model": "test-model",
             "api_key_env": "FUNPACK_TEST_KEY", "max_tokens": 100, "max_requests": 5,
             "timeout_seconds": 2, "temperature": 0.8,
@@ -23,13 +31,23 @@ def config():
 
 
 def response(content="def priority(item, bins): return [0 for r in bins]", usage=None):
+    """Build an OpenAI-compatible chat completion payload; usage defaults to 10 prompt and 20 completion tokens."""
     return {"model": "test-model-version-1", "choices": [{"message": {"content": content},
             "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 20}
             if usage is None else usage}
 
 
 class ProviderTests(unittest.TestCase):
+    """Preflight, one-attempt request handling and cost reservation of ApiProvider.
+
+    A passing run shows a request is attempted only when both switches and the
+    budget allow it, that any unknown or failed outcome retains its full
+    reservation, that the API key never leaks into a logged event, and that
+    offline fixtures stay labelled as non-LLM evidence.
+    """
+
     def setUp(self):
+        """Install the named key in the environment and replace the urllib opener with a mock."""
         self.env = mock.patch.dict(os.environ, {"FUNPACK_TEST_KEY": "unit-test-secret-12345"})
         self.env.start()
         self.opener_patch = mock.patch("funpack.providers.request.build_opener")
@@ -38,9 +56,11 @@ class ProviderTests(unittest.TestCase):
         self.addCleanup(self.opener_patch.stop)
 
     def set_response(self, data):
+        """Make the mocked HTTP response body return the JSON encoding of data."""
         self.opener.open.return_value.__enter__.return_value.read.return_value = json.dumps(data).encode("utf-8")
 
     def test_preflight_has_no_network_side_effects_and_requires_both_switches(self):
+        """Preflight must validate without opening a connection, hide the key, and require allow_paid plus enabled."""
         checked = preflight(config(), allow_paid=True)
         self.assertTrue(checked["ok"])
         self.assertNotIn("unit-test-secret", json.dumps(checked))
@@ -52,6 +72,7 @@ class ProviderTests(unittest.TestCase):
             ApiProvider(disabled, allow_paid=True)
 
     def test_unknown_price_cap_model_key_and_currency_refused(self):
+        """An unknown price, cap, currency, model or missing key variable must each fail preflight."""
         for key in ("max_cost", "input_per_million", "output_per_million", "currency"):
             cfg = config()
             cfg["budget"][key] = None
@@ -64,6 +85,7 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(preflight(cfg, True)["ok"])
 
     def test_success_usage_metadata_and_actual_token_estimate(self):
+        """A successful call must post the configured body, record reported usage, and replace the reservation by the actual token estimate."""
         self.set_response(response())
         provider = ApiProvider(config(), allow_paid=True)
         event = provider.generate(MESSAGES)
@@ -82,6 +104,7 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("unit-test-secret", json.dumps(event))
 
     def test_timeout_counts_once_and_keeps_full_reservation(self):
+        """A timeout must be attempted exactly once, keep the whole reservation, and redact the key from the error."""
         self.opener.open.side_effect = TimeoutError("timeout unit-test-secret-12345")
         provider = ApiProvider(config(), allow_paid=True)
         amount = provider.estimate_reservation(MESSAGES)["cost"]
@@ -96,6 +119,7 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("[REDACTED]", event["error"]["message"])
 
     def test_incomplete_http_response_retains_reservation(self):
+        """A truncated HTTP read must be a network_error that still charges the full reservation."""
         import http.client
         self.opener.open.side_effect = http.client.IncompleteRead(b"partial")
         provider = ApiProvider(config(), allow_paid=True)
@@ -107,6 +131,7 @@ class ProviderTests(unittest.TestCase):
         self.assertAlmostEqual(provider.accounted_cost, expected)
 
     def test_missing_returned_model_is_unknown_not_requested_alias(self):
+        """When the response omits its model identifier the event must report model None, not the requested alias."""
         data = response()
         del data["model"]
         self.set_response(data)
@@ -115,6 +140,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(event["requested_model"], config()["model"])
 
     def test_partial_usage_keeps_full_reservation(self):
+        """Reported input tokens alone must not settle the cost: output stays unknown and the reservation is retained."""
         self.set_response(response(usage={"prompt_tokens": 10}))
         provider = ApiProvider(config(), allow_paid=True)
         amount = provider.estimate_reservation(MESSAGES)["cost"]
@@ -126,6 +152,7 @@ class ProviderTests(unittest.TestCase):
         self.assertAlmostEqual(provider.accounted_cost, amount)
 
     def test_budget_and_attempt_caps_block_before_network(self):
+        """A too-small cost cap must refuse the very first call; a request cap must refuse the call after the last allowed attempt."""
         cfg = config()
         cfg["budget"]["max_cost"] = 0.000001
         provider = ApiProvider(cfg, allow_paid=True)
@@ -144,6 +171,7 @@ class ProviderTests(unittest.TestCase):
         self.opener.open.assert_called_once()
 
     def test_unknown_failure_reservation_can_exhaust_budget(self):
+        """A failed request whose cost is unknown must consume its reservation, so a second call is refused."""
         cfg = config()
         provider = ApiProvider(cfg, allow_paid=True)
         amount = provider.estimate_reservation(MESSAGES)["cost"]
@@ -156,6 +184,7 @@ class ProviderTests(unittest.TestCase):
         self.opener.open.assert_called_once()
 
     def test_http_failure_body_redacted_and_no_retry(self):
+        """An HTTP error body echoing the key must be recorded once as http_error with the secret removed."""
         self.opener.open.side_effect = error.HTTPError(
             "https://example.invalid", 429, "limit", {}, io.BytesIO(b"echo unit-test-secret-12345"))
         provider = ApiProvider(config(), allow_paid=True)
@@ -166,6 +195,7 @@ class ProviderTests(unittest.TestCase):
         self.opener.open.assert_called_once()
 
     def test_raw_response_redacted_and_invalid_content_billed(self):
+        """Non-text message content must be invalid_response, still billed from reported usage, with the raw body redacted."""
         data = response(content=None)
         data["debug"] = "unit-test-secret-12345"
         self.set_response(data)
@@ -175,6 +205,7 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("unit-test-secret", json.dumps(event))
 
     def test_invalid_json_retains_redacted_raw_body_and_reservation(self):
+        """An unparseable body must be kept as redacted text, flagged invalid_response, and charged at the reservation."""
         self.opener.open.return_value.__enter__.return_value.read.return_value = b"<html>unit-test-secret-12345</html>"
         event = ApiProvider(config(), allow_paid=True).generate(MESSAGES)
         self.assertEqual(event["error"]["type"], "invalid_response")
@@ -183,6 +214,7 @@ class ProviderTests(unittest.TestCase):
         self.opener.open.assert_called_once()
 
     def test_extra_body_cannot_override_budget_or_include_keys(self):
+        """extra_body must not override request/budget-control fields, nor smuggle credentials at any nesting depth."""
         for extra in ({"max_tokens": 1000000}, {"model": "other"}, {"api_key": "bad"},
                       {"nested": {"Authorization": "bad"}}):
             cfg = config()
@@ -190,6 +222,7 @@ class ProviderTests(unittest.TestCase):
             self.assertFalse(preflight(cfg, True)["ok"])
 
     def test_url_credentials_not_exposed_in_preflight(self):
+        """A base_url carrying userinfo must fail preflight without echoing the password back."""
         cfg = config()
         cfg["base_url"] = "https://someone:private-password@example.invalid"
         checked = preflight(cfg, True)
@@ -197,11 +230,13 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("private-password", json.dumps(checked))
 
     def test_redirect_handler_refuses_all_destinations(self):
+        """The redirect handler must return None for every target so an Authorization header is never forwarded."""
         handler = _NoRedirect()
         for url in ("https://example.invalid/new", "https://other.invalid/steal"):
             self.assertIsNone(handler.redirect_request(None, None, 302, "Found", {}, url))
 
     def test_offline_stream_deterministic_prompt_independent_and_labelled(self):
+        """Offline fixtures must cycle deterministically by seed, ignore the prompt, and never claim a paid request."""
         basic = OfflineProvider(seed=11)
         enhanced = OfflineProvider(seed=11)
         first_cycle = []
@@ -219,6 +254,7 @@ class ProviderTests(unittest.TestCase):
         self.opener.open.assert_not_called()
 
     def test_offline_enhanced_format_changes_wrapper_only(self):
+        """The enhanced prompt may change only the Strategy wrapper: the extracted code must stay identical."""
         basic = OfflineProvider(seed=11).generate(build_messages("basic", []))
         enhanced = OfflineProvider(seed=11).generate(build_messages("enhanced", []))
         basic_parsed = extract_response(basic["text"], "basic")
@@ -230,7 +266,15 @@ class ProviderTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
+    """The basic and enhanced prompt variants.
+
+    A passing run shows both modes share one system contract and one narrow
+    parent schema, so test scores, probe signatures and audit outcomes can
+    never reach the model.
+    """
+
     def test_modes_share_contract_and_parent_feedback(self):
+        """Both modes must share the system message and leak no secret parent fields, while only enhanced asks for a Strategy."""
         parents = [{"code": "def priority(item, bins): return [0 for r in bins]",
                     "counts": [5, 6], "mean_bins": 5.5,
                     "test_scores": "SECRET_TEST_SCORE", "probes": "SECRET_PROBE",
@@ -247,6 +291,7 @@ class PromptTests(unittest.TestCase):
             self.assertIn("priority", serialized)
 
     def test_unknown_mode_rejected(self):
+        """An unsupported prompt mode must raise rather than silently build a basic prompt."""
         with self.assertRaises(ValueError):
             build_messages("wrong-mode", [])
 

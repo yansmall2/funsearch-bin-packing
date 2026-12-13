@@ -64,6 +64,14 @@ def run_replicate(protocol_path, config, directory):
 
 
 def main(argv=None):
+    """Check the frozen settings offline, or start one new paid replicate.
+
+    Every requested budget is re-verified against its protocol and API config
+    before anything runs, and the printed line states the planned request
+    count, model, cost ceiling and key variable. A paid run also requires
+    --allow-paid, and it only returns 0 when the study manifest carries no
+    stop reason and holds one completed run per arm and seed.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
     check = modes.add_parser("check", help="inspect the frozen settings offline")

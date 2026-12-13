@@ -46,9 +46,16 @@ def load_archive(checkout):
             "groups":groups,"sources":sources}
 
 def measure(code, instances):
+    """Pack one candidate on the search split under a hard 30-second budget.
+
+    The program is wrapped so a slow or looping candidate raises instead of
+    stalling a worker; the deadline is checked again after evaluation because
+    the final scoring call can overshoot without the wrapper noticing.
+    """
     program = Program(code)
     deadline = time.perf_counter() + 30
     def bounded(item, bins):
+        """Score wrapper that aborts once the 30-second budget is spent."""
         if time.perf_counter() > deadline:
             raise RuntimeError("candidate exceeded its 30-second evaluation budget")
         return program(item, bins)
@@ -74,6 +81,7 @@ def replay(job):
     hits = skipped = protected = attempted = 0
 
     def add(code, label):
+        """Fully measure one program, append it in source order, and cache it by text."""
         record = {"id": label, "code": code, "code_hash": digest(code), **measure(code, search)}
         records.append(record)
         cache[code] = record
@@ -135,6 +143,14 @@ def replay(job):
 
 
 def main():
+    """Replay every archived stream under each screening policy and compare with the archive.
+
+    The probe reconstruction must digest-match the frozen probes before any
+    replay starts, and an existing output file is refused. Screened arms C and
+    D are replayed under both the legacy and the BF-protected policy; the
+    legacy and unscreened rows are then compared field by field with the
+    archived run, and every mismatch is recorded in archived_rule_check.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, choices=range(1,5), default=4)

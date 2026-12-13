@@ -18,10 +18,22 @@ from funpack.storage import digest, environment, read_json, write_json
 
 
 def ratio(numerator, denominator):
+    """Divide safely: an empty denominator yields None, never a fabricated 0.0."""
     return numerator / denominator if denominator else None
 
 
 def audit_events(events, evaluated, instance_ids):
+    """Summarize every audited event against the representative it collided with.
+
+    Events without audited=True are ignored. A failed audit is counted and
+    kept with its error but never compared, so the error rate uses attempted
+    audits while the disagreement rates use completed ones only. A completed
+    audit must line up with the search instances on counts and traces; its row
+    reports per-instance deltas (candidate minus representative), the
+    better/tied/worse split and the improvement a skip would have missed.
+    Raises ValueError when the named representative was never measured, when
+    the result is missing, or when the vector lengths disagree.
+    """
     records = {r["id"]: r for r in evaluated}
     details = []
     for event in events:
@@ -69,6 +81,13 @@ def audit_events(events, evaluated, instance_ids):
 
 
 def measure_probe_setup(data_dir, repetitions=3):
+    """Re-time probe construction from the development split and check it reproduces the frozen probes.
+
+    Each repetition rebuilds the 128 probe states and compares their content
+    hash with the frozen probes.json, so a timing is only reported for a
+    reconstruction that is provably identical to the one the study used.
+    The result is labelled as a remeasurement, not original setup time.
+    """
     if not 1 <= repetitions <= 10:
         raise ValueError("repetitions must be between 1 and 10")
     development = load_instances(Path(data_dir) / "development.json")
@@ -86,6 +105,16 @@ def measure_probe_setup(data_dir, repetitions=3):
 
 
 def analyze(study_dir, data_dir, setup_measurement=None):
+    """Build the audit-and-cost report for one study directory, loading no held-out data.
+
+    The search split must digest-match the study manifest, and an optional
+    probe remeasurement must come from the study's own probe set. Per run it
+    summarizes audits from the saved events, checks them against the recorded
+    metric, and splits cost into search, screening, evaluation, generation
+    and validation selection. Original in-run timing is copied verbatim and
+    never re-added; only a legacy study without an original total gets an
+    estimate, and only when the screened setup share is actually known.
+    """
     study_dir, data_dir = Path(study_dir), Path(data_dir)
     study = read_json(study_dir / "study.json")
     search_instances = load_instances(data_dir / "search.json")
@@ -159,6 +188,11 @@ def analyze(study_dir, data_dir, setup_measurement=None):
 
 
 def main():
+    """Optionally re-time probe setup, then write audit_and_cost.json and per_run.csv.
+
+    A non-empty existing output directory is refused so previously written
+    evidence can never be overwritten.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--study", required=True)
     parser.add_argument("--data", default="data")

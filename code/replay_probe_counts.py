@@ -31,10 +31,22 @@ class PrefixScreen(BehavioralScreen):
     """Use the published 32-state prefix as the complete fingerprint."""
 
     def __init__(self, probes):
+        """Validate the 128 frozen states, then keep only the published 32-state prefix.
+
+        The inherited two-stage lookup therefore fingerprints states[:32] as
+        the prefix and states[32:], which is now empty, as the tail, so the
+        prefix alone acts as the complete fingerprint.
+        """
         super().__init__(probes, collision_policy=BF_PROTECTED)
         self.states = probes[:32]
 
     def disable(self, prefix, tail):
+        """Disable the (prefix, empty tail) key that the base class would reject.
+
+        The inherited disable() insists on a complete 32+96 fingerprint; this
+        screen has no second stage, so the key is recorded directly. Returns
+        True only when the key was not already disabled.
+        """
         # This screen has an empty second stage.
         key = (prefix, tail)
         added = key not in self.disabled_fingerprints
@@ -43,9 +55,15 @@ class PrefixScreen(BehavioralScreen):
 
 
 def full_evaluation(program, instances, timeout):
+    """Pack one program on the search split under a per-candidate time budget.
+
+    The deadline is re-checked after evaluation so a final scoring call that
+    overshoots still raises instead of being reported as a normal outcome.
+    """
     deadline = time.perf_counter() + timeout
 
     def bounded(item, bins):
+        """Score wrapper that aborts once the time budget is spent."""
         if time.perf_counter() > deadline:
             raise RuntimeError("full evaluation time budget exceeded")
         return program(item, bins)
@@ -70,6 +88,7 @@ def replay(sources, instances, probes, config, count):
     cache, skipped, decisions = {}, [], []
 
     def record(code, program, label):
+        """Fully evaluate one program, label the outcome, and cache it by source text."""
         outcome = {"id": label, **full_evaluation(
             program, instances, config["evaluation_timeout_seconds"])}
         cache[code] = outcome
@@ -131,6 +150,14 @@ def replay(sources, instances, probes, config, count):
 
 
 def compare_skips(skipped, oracle):
+    """Score what each behaviour skip would have produced, using the unscreened oracle.
+
+    For every skipped source and the representative it collided with, the
+    oracle's full packing decides whether the skip lost an improvement
+    (fewer total bins), kept a tie or hid a worse candidate; sources the
+    oracle could not evaluate are counted separately, and count and trace
+    mismatches against the representative are recorded as well.
+    """
     counts = Counter(dict.fromkeys(("better", "tied", "worse", "unscorable", "count_mismatch",
                                     "trace_mismatch"), 0))
     for source, representative in skipped:
@@ -146,6 +173,15 @@ def compare_skips(skipped, oracle):
 
 
 def run_pair(job):
+    """Replay one saved 200-step C/D stream with no screen, 32 probes and 128 probes.
+
+    The archived run is first checked to be the frozen 200-step one: its
+    config, data and probe hashes, 200 consecutive request indices,
+    deepseek-flash generator, prompt digests and extracted programs must all
+    agree. The 128-state replay must then reproduce the recorded per-event
+    statuses and every matched metric exactly, which is what makes the 32
+    and unscreened variants comparable.
+    """
     arm, seed, study_dir = job
     name = f"{arm}_seed{seed}"
     folder = study_dir / name
@@ -183,6 +219,12 @@ def run_pair(job):
 
 
 def main():
+    """Run every C/D pair and write the comparison of compute and skip outcomes.
+
+    The probe reconstruction must digest-match the frozen probes before any
+    replay starts, and an existing output file is refused. Each verified pair
+    prints its full-evaluation counts for the three modes.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--study-dir", type=Path, required=True, help="local directory with run_200 logs")
     parser.add_argument("--out", type=Path, required=True)
