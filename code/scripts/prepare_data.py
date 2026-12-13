@@ -10,6 +10,14 @@ from funpack.data import generate_suite
 
 
 def main() -> None:
+    """Generate the data suite and print a per-split summary.
+
+    generate_suite writes development/search/validation/probes plus the sealed
+    held-out files and refuses to overwrite a file whose bytes changed, so a
+    rerun either reproduces the frozen data or fails. The printed summary
+    reports instance counts and the probe count, and states that no held-out
+    instance was evaluated.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, default=Path("data"))
     parser.add_argument("--notebook", type=Path,
