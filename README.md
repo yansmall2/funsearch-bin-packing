@@ -4,7 +4,7 @@
 
 An item arrives before the next one is known. Which open bin should receive it? We use FunSearch to propose scoring rules and compare them with Best Fit (BF). We study whether a prompt about bin choices changes the rules' behavior, how often more search helps on validation, and what short behavioral screens miss.
 
-[Final report (PDF, 4 pages + references)](report/final.pdf) · [Milestone report](report/milestone.pdf) · [Reproduction guide](code/README.md) · [Experimental protocol](code/docs/experimental_protocol.md) · [Implementation](code/docs/implementation.md)
+[Final report (PDF, 5 pages + references)](report/final.pdf) · [Milestone report](report/milestone.pdf) · [Reproduction guide](code/README.md) · [Experimental protocol](code/docs/experimental_protocol.md) · [Implementation](code/docs/implementation.md)
 
 ## Main findings
 
@@ -26,7 +26,10 @@ cd code
 python -m pip install -r requirements.txt
 python -B scripts/run_study.py check
 python -B reproduce.py
+python -B plot_final_report.py
 ```
+
+The last command rebuilds the figures and numerical tables used in [the final report](report/final.pdf). It takes about one second on the reference machine. Look in `code/outputs/report/` for `search.png`, `or3.png` and `table2.csv` through `table4.csv`. Table 1 describes the four conditions in [the experimental protocol](code/docs/experimental_protocol.md). The other figures produced by `reproduce.py` are supplementary checks.
 
 After dependency setup, the commands work offline without an API key. Allow about four minutes on the reference machine. Expect 720 and 2,400 matching prompt hashes, 12 verified selections per budget, the 9/12 and 1/12 comparison, BF trace fractions, four CSV files, two PNG/PDF figure pairs and a passing test suite. The last line reports elapsed time. Without the optional benchmark inputs, the verifier checks archived final counts and skips the corresponding data-dependent tests.
 

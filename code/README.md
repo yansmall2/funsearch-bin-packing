@@ -12,6 +12,7 @@ Use **CPython 3.13.5**. The frozen protocol checks the full version string. Sear
 python --version
 python -m pip install -r requirements.txt
 python -B reproduce.py
+python -B plot_final_report.py
 ```
 
 The reproduction command needs no key or network connection after setup. It checks both protocols, verifies prompt digests and winner selection, checks the sealed final records and compares archived C/D statuses with the public proposal streams. It then explains decisions, writes the tables and figures and runs the test suite. It stops at the first failed stage. On Windows, verification took 216.4 seconds with public files alone and 227.2 seconds with both final datasets. Processor speed and load affect elapsed time.
@@ -93,7 +94,22 @@ For the original local log layout, pass the parent of `C_seed101/`, `D_seed101/`
 python -B replay_probe_counts.py --study-dir /path/to/run_200 --workers 4 --out outputs/from-logs.json
 ```
 
-## Tables and figures
+## Final report figures and tables
+
+From `code/`, run `python -B plot_final_report.py` after installing the requirements. This takes about one second on the reference machine. It reads the public JSON archives and replaces derived files in `outputs/report/`. It never calls a model or requires the optional OR3 input. Use `--out DIR` to select another output folder. The plots use Times New Roman when installed and fall back to DejaVu Serif.
+
+| Report item | Output or source | Expected values |
+| --- | --- | --- |
+| Table 1 | [Frozen comparison](docs/experimental_protocol.md) | Two prompts crossed with screening on or off |
+| Table 2 | `table2.csv` | 12 seed rows and four means. Validation at 60 steps is 267.7 for every run. |
+| Figure 1 | `search.png` | Running best total bins saved over BF, from 0 to at most 5 across the 30 search instances |
+| Figure 2 | `or3.png` | B/101 saves 17 bins and D/202 uses 11 extra bins over the 20 OR3 instances |
+| Table 3 | `table3.csv` | 508, 541, 382 and 515 full attempts for A through D |
+| Table 4 | `table4.csv` | 999, 899 and 897 attempts, with 0, 17 and 22 better skips |
+
+The script prints CNY 8.07 in estimated token use and CNY 0.28 in separate reservations. CSVs retain unrounded measurements. Timing in the tables comes from the original runs. See [the replay command](#offline-probe-count-replay) to measure a new replay on this computer.
+
+## Supplementary tables and figures
 
 ```sh
 python -B plot_results.py --out-dir outputs
